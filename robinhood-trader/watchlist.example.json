@@ -1,0 +1,27 @@
+[
+  {
+    "symbol": "AAPL",
+    "rule": "price_below",
+    "threshold": 150.00,
+    "action": "buy",
+    "quantity": 1,
+    "order_type": "market"
+  },
+  {
+    "symbol": "TSLA",
+    "rule": "price_above",
+    "threshold": 300.00,
+    "action": "sell",
+    "quantity": 1,
+    "order_type": "limit",
+    "limit_price": 301.50
+  },
+  {
+    "symbol": "MSFT",
+    "rule": "price_below_sma",
+    "sma_period": 20,
+    "action": "buy",
+    "quantity": 1,
+    "order_type": "market"
+  }
+]

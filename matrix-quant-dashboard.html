@@ -410,8 +410,23 @@
 /*  Keys are entered in the UI and stored in localStorage only.        */
 /*  Never hardcode keys in this file — this file is committed to git.  */
 /* ═══════════════════════════════════════════════════════════════════ */
-const AU  = 'https://paper-api.alpaca.markets';   // trading API (paper)
-const ADU = 'https://data.alpaca.markets';         // market data API
+/* Browsers allow direct calls to paper-api.alpaca.markets (account, orders,
+   positions) but BLOCK data.alpaca.markets (bars, news) and most AI provider
+   APIs via CORS policy. Running `node run-dashboard.js` and opening
+   http://localhost:8787 routes those calls through a local proxy so
+   everything works. Opened directly as a file, the dashboard still trades
+   and protects positions via paper-api, but gets no market data. */
+const PROXIED = ['localhost', '127.0.0.1'].includes(location.hostname);
+const AU  = PROXIED ? '/paper' : 'https://paper-api.alpaca.markets';   // trading API (paper)
+const ADU = PROXIED ? '/data'  : 'https://data.alpaca.markets';        // market data API
+const AI_URLS = {
+    deepseek: PROXIED ? '/ai/deepseek/v1/chat/completions' : 'https://api.deepseek.com/v1/chat/completions',
+    openai:   PROXIED ? '/ai/openai/v1/chat/completions'   : 'https://api.openai.com/v1/chat/completions',
+    claude:   PROXIED ? '/ai/anthropic/v1/messages'        : 'https://api.anthropic.com/v1/messages',
+    deepseekModels: PROXIED ? '/ai/deepseek/v1/models' : 'https://api.deepseek.com/v1/models',
+    openaiModels:   PROXIED ? '/ai/openai/v1/models'   : 'https://api.openai.com/v1/models',
+    claudeModels:   PROXIED ? '/ai/anthropic/v1/models' : 'https://api.anthropic.com/v1/models',
+};
 
 function getAlpacaKeys() {
     return {
@@ -668,32 +683,36 @@ function alpacaSymToLocal(sym, assetClass) {
     return sym;
 }
 
+function adoptLivePosition(pos) {
+    const localSym = alpacaSymToLocal(pos.symbol, pos.asset_class);
+    const tpPct = parseFloat(document.getElementById('tp').value) || 5.0;
+    const slPct = parseFloat(document.getElementById('sl').value) || 1.5;
+    const entry = parseFloat(pos.avg_entry_price);
+    const isCryptoPos = pos.asset_class === 'crypto';
+    S.openPositions.push({
+        asset: localSym, name: localSym, side: 'long', entry: entry,
+        tp: entry * (1 + tpPct/100), sl: entry * (1 - slPct/100),
+        trailStop: entry * (1 - slPct/100), trailHigh: entry,
+        trailPct: parseFloat(document.getElementById('trailPct').value) || 1.0,
+        trailEnabled: document.getElementById('enableTrail').checked,
+        qty: parseFloat(pos.qty), assetType: isCryptoPos ? 'crypto' : 'stock',
+        signal: 'ADOPTED', confidence: 0, reason: 'Adopted from Alpaca',
+        entryTime: Date.now(), orderId: null, isCrypto: isCryptoPos,
+        breakEvenTriggered: false, breakEvenPct: 0.5,
+        profitLockTriggered: false, profitLockPct: 1.5,
+        simulated: false,
+    });
+}
+
 async function reconcilePositions() {
     if (!S.alpacaConnected) return;
     const list = await aFetch('/v2/positions');
     if (!Array.isArray(list)) return;
-    const tpPct = parseFloat(document.getElementById('tp').value) || 5.0;
-    const slPct = parseFloat(document.getElementById('sl').value) || 1.5;
     let adopted = 0;
     for (const pos of list) {
         const localSym = alpacaSymToLocal(pos.symbol, pos.asset_class);
         if (S.openPositions.some(p => p.asset === localSym)) continue;
-        const entry = parseFloat(pos.avg_entry_price);
-        const qty = parseFloat(pos.qty);
-        const isCryptoPos = pos.asset_class === 'crypto';
-        S.openPositions.push({
-            asset: localSym, name: localSym, side: 'long', entry: entry,
-            tp: entry * (1 + tpPct/100), sl: entry * (1 - slPct/100),
-            trailStop: entry * (1 - slPct/100), trailHigh: entry,
-            trailPct: parseFloat(document.getElementById('trailPct').value) || 1.0,
-            trailEnabled: document.getElementById('enableTrail').checked,
-            qty: qty, assetType: isCryptoPos ? 'crypto' : 'stock',
-            signal: 'ADOPTED', confidence: 0, reason: 'Adopted from Alpaca on load',
-            entryTime: Date.now(), orderId: null, isCrypto: isCryptoPos,
-            breakEvenTriggered: false, breakEvenPct: 0.5,
-            profitLockTriggered: false, profitLockPct: 1.5,
-            simulated: false,
-        });
+        adoptLivePosition(pos);
         adopted++;
     }
     if (adopted > 0) {
@@ -1233,7 +1252,7 @@ async function callOpenAICompatible(url, model, key, asset, data, tech) {
 // use a key you are comfortable exposing in this browser.
 async function callClaude(key, asset, data, tech) {
     try {
-        const response = await fetch('https://api.anthropic.com/v1/messages', {
+        const response = await fetch(AI_URLS.claude, {
             method: 'POST',
             headers: {
                 'x-api-key': key,
@@ -1287,8 +1306,8 @@ async function runAI(asset, data, tech) {
     const mode = document.getElementById('aiMode').value;
     const key = document.getElementById('apiKey').value.trim();
     let result = null;
-    if (mode === 'deepseek' && key) result = await callOpenAICompatible('https://api.deepseek.com/v1/chat/completions', 'deepseek-chat', key, asset, data, tech);
-    else if (mode === 'openai' && key) result = await callOpenAICompatible('https://api.openai.com/v1/chat/completions', 'gpt-4o-mini', key, asset, data, tech);
+    if (mode === 'deepseek' && key) result = await callOpenAICompatible(AI_URLS.deepseek, 'deepseek-chat', key, asset, data, tech);
+    else if (mode === 'openai' && key) result = await callOpenAICompatible(AI_URLS.openai, 'gpt-4o-mini', key, asset, data, tech);
     else if (mode === 'claude' && key) result = await callClaude(key, asset, data, tech);
     else if (mode === 'python') result = await callPythonAI(asset, data, tech);
     if (result) {
@@ -1522,78 +1541,114 @@ async function forceTrade() {
     render();
 }
 
-/* ═══ POSITION MANAGEMENT (runs every cycle) ═══ */
-async function managePositions(pool) {
-    const trailEnabled = document.getElementById('enableTrail').checked;
-    const trailPct = parseFloat(document.getElementById('trailPct').value) || 1.0;
-    const maxHoldMs = (parseInt(document.getElementById('maxHold').value) || 240) * 60000;
-    const skipped = [];
+/* ═══ POSITION MANAGEMENT (runs every cycle) ═══
+   FIX: real positions are now managed from paper-api's /v2/positions —
+   Alpaca reports current_price for every holding, and that endpoint works
+   directly in the browser. Exit protection no longer depends on the market
+   data host at all (which browsers CORS-block without the local proxy). */
+async function checkExits(i, p, px, cfg) {
+    let closed = false;
 
-    for (let i = S.openPositions.length - 1; i >= 0; i--) {
-        const p = S.openPositions[i];
-        // Prices were already batch-fetched this cycle; only positions whose
-        // symbol isn't in the current pool need an individual fetch.
-        let d = S.assetPrices[p.asset];
-        if (!d) {
-            d = await getAssetPrice({ symbol: p.asset, name: p.name, type: p.assetType });
+    if (cfg.trailEnabled && cfg.trailPct > 0) {
+        if (px > p.trailHigh) {
+            p.trailHigh = px;
+            const newTrailStop = px * (1 - cfg.trailPct / 100);
+            if (newTrailStop > p.trailStop) p.trailStop = newTrailStop;
+            // TP is NOT raised — the original code trailed the TP upward with
+            // price, making it unreachable by construction.
         }
-        if (!d || !d.price) continue;
-
-        // FIX: never make a real exit decision on a simulated price
-        if (S.alpacaConnected && !p.simulated && d.simulated) {
-            skipped.push(p.asset);
-            continue;
-        }
-        const px = d.price;
-        let closed = false;
-
-        if (trailEnabled && trailPct > 0) {
-            if (px > p.trailHigh) {
-                p.trailHigh = px;
-                const newTrailStop = px * (1 - trailPct / 100);
-                if (newTrailStop > p.trailStop) p.trailStop = newTrailStop;
-                // FIX: TP is NOT raised anymore. The old code trailed the TP
-                // upward with price, making it unreachable by construction.
-            }
-            if (px <= p.trailStop && p.trailStop > p.sl) {
-                await closePosition(i, px, '🔒 Trailing SL Hit');
-                closed = true;
-            }
-        }
-
-        if (!closed) {
-            const profitPct = (px - p.entry) / p.entry * 100;
-            if (!p.breakEvenTriggered && profitPct >= p.breakEvenPct) {
-                p.breakEvenTriggered = true;
-                p.sl = p.entry;
-                feed(`🛡️ ${p.name} SL moved to break-even (+${profitPct.toFixed(2)}%)`, 'c');
-            }
-            if (p.breakEvenTriggered && !p.profitLockTriggered && profitPct >= p.profitLockPct) {
-                p.profitLockTriggered = true;
-                p.sl = p.entry * 1.005;
-                feed(`🔒 ${p.name} SL locked at +0.5% (+${profitPct.toFixed(2)}%)`, 'c');
-            }
-
-            let effectiveSL = p.sl;
-            if (trailEnabled && trailPct > 0 && p.trailStop > p.sl) effectiveSL = p.trailStop;
-
-            if (px >= p.tp) {
-                await closePosition(i, px, '✅ TP Hit');
-                closed = true;
-            } else if (px <= effectiveSL) {
-                await closePosition(i, px, '❌ SL Hit');
-                closed = true;
-            }
-        }
-
-        if (!closed && (Date.now() - p.entryTime) > maxHoldMs) {
-            await closePosition(i, px, '⏰ Time Exit');
+        if (px <= p.trailStop && p.trailStop > p.sl) {
+            await closePosition(i, px, '🔒 Trailing SL Hit');
+            return true;
         }
     }
 
-    if (skipped.length && Date.now() - (S._lastSkipLog || 0) > 60000) {
-        S._lastSkipLog = Date.now();
-        feed(`⚠️ No real price this cycle for ${skipped.length} position(s) (${skipped.join(', ')}) — exit checks skipped`, 'y');
+    const profitPct = (px - p.entry) / p.entry * 100;
+    if (!p.breakEvenTriggered && profitPct >= p.breakEvenPct) {
+        p.breakEvenTriggered = true;
+        p.sl = p.entry;
+        feed(`🛡️ ${p.name} SL moved to break-even (+${profitPct.toFixed(2)}%)`, 'c');
+    }
+    if (p.breakEvenTriggered && !p.profitLockTriggered && profitPct >= p.profitLockPct) {
+        p.profitLockTriggered = true;
+        p.sl = p.entry * 1.005;
+        feed(`🔒 ${p.name} SL locked at +0.5% (+${profitPct.toFixed(2)}%)`, 'c');
+    }
+
+    let effectiveSL = p.sl;
+    if (cfg.trailEnabled && cfg.trailPct > 0 && p.trailStop > p.sl) effectiveSL = p.trailStop;
+
+    if (px >= p.tp) {
+        await closePosition(i, px, '✅ TP Hit');
+        closed = true;
+    } else if (px <= effectiveSL) {
+        await closePosition(i, px, '❌ SL Hit');
+        closed = true;
+    }
+
+    if (!closed && (Date.now() - p.entryTime) > cfg.maxHoldMs) {
+        await closePosition(i, px, '⏰ Time Exit');
+        closed = true;
+    }
+    return closed;
+}
+
+async function managePositions(pool) {
+    const cfg = {
+        trailEnabled: document.getElementById('enableTrail').checked,
+        trailPct: parseFloat(document.getElementById('trailPct').value) || 1.0,
+        maxHoldMs: (parseInt(document.getElementById('maxHold').value) || 240) * 60000,
+    };
+
+    if (S.alpacaConnected) {
+        const live = await aFetch('/v2/positions');
+        if (Array.isArray(live)) {
+            const liveBySym = {};
+            for (const pos of live) liveBySym[alpacaSymToLocal(pos.symbol, pos.asset_class)] = pos;
+
+            // Untrack real positions that no longer exist at Alpaca
+            // (closed manually in the Alpaca UI, or by a filled sell).
+            for (let i = S.openPositions.length - 1; i >= 0; i--) {
+                const p = S.openPositions[i];
+                if (!p.simulated && !liveBySym[p.asset]) {
+                    feed(`ℹ️ ${p.asset} is no longer held at Alpaca — removed from tracker`, 'm');
+                    S.openPositions.splice(i, 1);
+                }
+            }
+
+            // Adopt live positions we aren't tracking yet (manual buys,
+            // fills that happened while the page was closed, etc.)
+            for (const pos of live) {
+                const localSym = alpacaSymToLocal(pos.symbol, pos.asset_class);
+                if (!S.openPositions.some(p => p.asset === localSym)) {
+                    adoptLivePosition(pos);
+                    feed(`🔄 Adopted live position ${localSym} from Alpaca`, 'c');
+                }
+            }
+
+            // Manage every real position on Alpaca's own current_price.
+            for (let i = S.openPositions.length - 1; i >= 0; i--) {
+                const p = S.openPositions[i];
+                if (p.simulated) continue;
+                const lp = liveBySym[p.asset];
+                if (!lp) continue;
+                const px = parseFloat(lp.current_price);
+                if (!(px > 0)) continue;
+                await checkExits(i, p, px, cfg);
+            }
+        } else if (Date.now() - (S._lastPosErrLog || 0) > 60000) {
+            S._lastPosErrLog = Date.now();
+            feed(`⚠️ Could not fetch live positions (${live && live._status}) — exit checks postponed`, 'y');
+        }
+    }
+
+    // Simulated positions (simulation mode) use the batch-fetched prices.
+    for (let i = S.openPositions.length - 1; i >= 0; i--) {
+        const p = S.openPositions[i];
+        if (!p.simulated) continue;
+        let d = S.assetPrices[p.asset];
+        if (!d) d = await getAssetPrice({ symbol: p.asset, name: p.name, type: p.assetType });
+        if (d && d.price) await checkExits(i, p, d.price, cfg);
     }
 }
 
@@ -1632,7 +1687,14 @@ async function runCycle() {
     setStep(2, 'active');
     if (S.alpacaConnected && gotReal.size === 0 && Date.now() - (S._lastNoDataLog || 0) > 60000) {
         S._lastNoDataLog = Date.now();
-        feed('⚠️ No real market data received this cycle — check keys / market data subscription', 'r');
+        if (!PROXIED) {
+            feed('🛑 Browser is blocking market data (CORS). Run: node run-dashboard.js and open http://localhost:8787 — positions are still protected via paper-api, but no new entries.', 'r');
+            const ts = document.getElementById('tradeStatus');
+            ts.className = 'danger';
+            ts.textContent = '🛑 No market data in file:// mode — run "node run-dashboard.js", open http://localhost:8787';
+        } else {
+            feed('⚠️ No real market data received this cycle — check keys / market data subscription', 'r');
+        }
     }
 
     // ALWAYS manage exits first, even when entry limits are hit —
@@ -1975,10 +2037,10 @@ async function testApiKey() {
     st.textContent = '⏳ Testing...'; st.className = 'key-status testing';
     try {
         let url, headers;
-        if (mode === 'deepseek') { url = 'https://api.deepseek.com/v1/models'; headers = { 'Authorization': `Bearer ${key}` }; }
-        else if (mode === 'openai') { url = 'https://api.openai.com/v1/models'; headers = { 'Authorization': `Bearer ${key}` }; }
+        if (mode === 'deepseek') { url = AI_URLS.deepseekModels; headers = { 'Authorization': `Bearer ${key}` }; }
+        else if (mode === 'openai') { url = AI_URLS.openaiModels; headers = { 'Authorization': `Bearer ${key}` }; }
         else if (mode === 'claude') {
-            url = 'https://api.anthropic.com/v1/models';
+            url = AI_URLS.claudeModels;
             headers = { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' };
         }
         else { st.textContent = '⚠️ Select DeepSeek, OpenAI, or Claude to test'; st.className = 'key-status invalid'; return; }

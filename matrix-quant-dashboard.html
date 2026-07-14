@@ -195,14 +195,15 @@
             <div class="k"><span class="lbl">Equity</span><div class="kv kv-small" id="equity">-</div></div>
             <div class="k"><span class="lbl">AI Status</span><div class="kv kv-small" id="aiStatus" style="color:var(--purple)">🔴 Idle</div></div>
             <div class="k"><span class="lbl">Signals</span><div class="kv" id="signalCount">0</div></div>
-            <div class="k"><span class="lbl">Weekly Target</span><div class="kv kv-small" id="weeklyTarget" style="color:var(--gold)">$0 / $2,000</div></div>
+            <div class="k"><span class="lbl">Weekly Target</span><div class="kv kv-small" id="weeklyTarget" style="color:var(--gold)">$0 / $2,500</div></div>
             <div class="k"><span class="lbl">News Sentiment</span><div class="kv kv-small" id="newsSentiment" style="color:var(--gold)">-</div></div>
             <div class="k"><span class="lbl">Next Scan</span><div class="kv kv-small" id="nextScan" style="color:var(--gold)">20s</div></div>
             <div class="k"><span class="lbl">24/7 Status</span><div class="kv kv-small" id="twentyFourSeven" style="color:var(--green)">⏸️ STOPPED</div></div>
             <div class="k"><span class="lbl">Watchlist</span><div class="kv kv-small" id="watchlistCount" style="color:var(--cy)">0</div></div>
         </div>
         <div class="profit-target" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-            <div><span class="label">🎯 WEEKLY TARGET</span><br><span class="value" id="weeklyProgress">$0 / $2,000</span></div>
+            <div><span class="label">🎯 DAILY TARGET</span><br><span class="value" id="dailyProgress">$0 / $500</span></div>
+            <div><span class="label">🎯 WEEKLY TARGET</span><br><span class="value" id="weeklyProgress">$0 / $2,500</span></div>
             <div><span class="label">📊 TODAY'S P&L (Alpaca: equity − last_equity)</span><br><span class="value" id="todayPnL" style="font-size:16px;">$0.00</span></div>
             <div><span class="label">⚡ MODE</span><br><span class="value" id="aggroDisplay" style="color:var(--green);font-size:16px;">PROFIT MACHINE</span></div>
         </div>
@@ -227,14 +228,15 @@
             <span class="step" id="step7">7️⃣ Execute</span>
             <div style="margin-top:4px;color:var(--dim);font-size:10px" id="aiDetail">⏳ Idle</div>
         </div>
-        <div class="ai-output" id="aiOutput" style="background:rgba(155,114,255,.04);border:1px solid rgba(155,114,255,.3);border-radius:5px;padding:6px 8px;margin-top:4px;font-size:10px;color:var(--tx);line-height:1.5;max-height:120px;overflow-y:auto;white-space:pre-wrap;">💰 PROFIT MACHINE — fixed build
+        <div class="ai-output" id="aiOutput" style="background:rgba(155,114,255,.04);border:1px solid rgba(155,114,255,.3);border-radius:5px;padding:6px 8px;margin-top:4px;font-size:10px;color:var(--tx);line-height:1.5;max-height:120px;overflow-y:auto;white-space:pre-wrap;">💰 PROFIT MACHINE — fixed build v2
 
-• Exits now submit REAL sell orders (DELETE /v2/positions)
+• Exits submit REAL sell orders (DELETE /v2/positions)
 • Open positions at Alpaca are adopted on page load
+• Prices fetched in 2 BATCHED requests per cycle (stays under
+  Alpaca's 200 req/min free limit — no more skipped exit checks)
 • No real order is ever placed on a simulated price
-• Stock data comes from data.alpaca.markets 5-min bars
-• MACD computed correctly (EMA series, not a constant)
-• TP no longer trails away from price; time exit is configurable
+• News from Alpaca's news API; sentiment scored from headlines
+• AI engines: Local · Python · DeepSeek · OpenAI · Claude
 • P&L / cash / equity read from the Alpaca account, not local math</div>
 
         <div style="margin-top:6px">
@@ -288,14 +290,20 @@
         <div class="cr"><label>AI Engine</label>
             <select id="aiMode">
                 <option value="local">⚡ Local AI</option>
+                <option value="python">🐍 Python AI</option>
                 <option value="deepseek">🔵 DeepSeek</option>
                 <option value="openai">🤖 OpenAI</option>
+                <option value="claude">🟠 Claude</option>
             </select>
         </div>
         <div class="cr" id="apiKeyRow" style="display:none">
             <label>API Key</label>
             <input type="password" id="apiKey" class="wide" placeholder="sk-..." style="flex:1;">
             <button class="deep" id="testApiKey" style="white-space:nowrap">TEST</button>
+        </div>
+        <div class="cr" id="pyUrlRow" style="display:none">
+            <label>Python AI URL</label>
+            <input type="text" id="pyUrl" class="wide" placeholder="http://localhost:8000/analyze">
         </div>
         <div id="apiKeyStatus" class="key-status" style="display:none;"></div>
 
@@ -411,9 +419,13 @@ function getAlpacaKeys() {
         secret: localStorage.getItem('mq_alpacaSecret') || ''
     };
 }
-function alpacaHeaders() {
+function alpacaHeaders(hasBody) {
     const { key, secret } = getAlpacaKeys();
-    return { 'APCA-API-KEY-ID': key, 'APCA-API-SECRET-KEY': secret, 'Content-Type': 'application/json' };
+    const h = { 'APCA-API-KEY-ID': key, 'APCA-API-SECRET-KEY': secret };
+    // Content-Type only when a body is sent — on GETs it forces a CORS
+    // preflight that the data API may reject.
+    if (hasBody) h['Content-Type'] = 'application/json';
+    return h;
 }
 
 /* ═══ ASSETS ═══ */
@@ -522,6 +534,22 @@ function feed(txt, cls='m') {
     document.getElementById('orderStatus').textContent = txt.substring(0,80);
 }
 
+function setStep(n, status='active') {
+    for (let i=1; i<=7; i++) {
+        const el = document.getElementById('step'+i);
+        if (!el) continue;
+        el.className = 'step';
+        if (i < n) el.className = 'step done';
+        else if (i === n) el.className = 'step ' + status;
+    }
+}
+function allStepsDone() {
+    for (let i=1; i<=7; i++) {
+        const el = document.getElementById('step'+i);
+        if (el) el.className = 'step done';
+    }
+}
+
 function fmtPx(p) {
     if (p < 0.01) return p.toFixed(6);
     if (p < 1) return p.toFixed(4);
@@ -564,11 +592,15 @@ async function aFetch(path, method='GET', body, base=AU) {
     try {
         const controller = new AbortController();
         setTimeout(() => controller.abort(), 15000);
-        const opts = { method, headers: alpacaHeaders(), signal: controller.signal };
+        const opts = { method, headers: alpacaHeaders(!!body), signal: controller.signal };
         if (body) opts.body = JSON.stringify(body);
         const r = await fetch(base + path, opts);
+        if (r.status === 429 && Date.now() - (S._last429Log || 0) > 30000) {
+            S._last429Log = Date.now();
+            feed('⚠️ Alpaca rate limit (429) — data delayed this cycle. If this repeats, raise Scan (sec).', 'y');
+        }
         const txt = await r.text();
-        try { const j = JSON.parse(txt); j._status = r.status; return j; }
+        try { const j = JSON.parse(txt); if (j && typeof j === 'object' && !Array.isArray(j)) j._status = r.status; return j; }
         catch(e) { return { _raw: txt, _status: r.status }; }
     } catch (err) {
         return { error: err.message, _status: err.name === 'AbortError' ? 408 : 0 };
@@ -591,6 +623,9 @@ async function refreshAccount() {
         const pnlEl = document.getElementById('pnl');
         pnlEl.textContent = (dayChange >= 0 ? '+$' : '-$') + Math.abs(dayChange).toFixed(2);
         pnlEl.style.color = dayChange >= 0 ? 'var(--green)' : 'var(--red)';
+        const dp = document.getElementById('dailyProgress');
+        dp.textContent = (dayChange >= 0 ? '+$' : '-$') + Math.abs(dayChange).toFixed(2) + ' / $500';
+        dp.style.color = dayChange >= 500 ? 'var(--green)' : dayChange >= 0 ? 'var(--gold)' : 'var(--red)';
     }
 }
 
@@ -753,110 +788,118 @@ function findSRLines(ohlc, lookback=20) {
 }
 
 /* ═══ PRICE FETCHING ═══
-   FIX: stock data now comes from data.alpaca.markets (the old code hit the
+   FIX #1: stock data comes from data.alpaca.markets (the old code hit the
    trading API host for market data, which always failed, so stocks silently
    fell back to a random-walk simulator and REAL orders were placed on FAKE
-   prices). Any price whose source is simulated is now excluded from real
-   trading entirely. */
-async function getAssetPrice(asset) {
+   prices). Any price whose source is simulated is excluded from real trading.
+   FIX #2: prices are fetched in TWO BATCHED requests per cycle (one for all
+   stocks, one for all crypto) instead of one request per symbol. The old
+   per-symbol loop made ~50+ requests every 20s and blew past Alpaca's free
+   200 req/min limit, so every call 429'd and everything fell back to
+   simulated — which is why exit checks were being skipped for every asset. */
+function processBars(asset, ohlcData, source) {
     const sym = asset.symbol;
-    let price = null;
-    let source = '';
-    let ohlcData = null;
+    if (!ohlcData || !ohlcData.length) return null;
+    S.ohlc[sym] = ohlcData;
+    const price = ohlcData[ohlcData.length-1].close;
+    if (!(price > 0)) return null;
 
-    if (asset.type === 'crypto') {
-        try {
-            const bsym = sym.replace('/','') + (sym.endsWith('/USD') ? 'T' : ''); // Binance quotes vs USDT
-            const res = await fetch(`https://api.binance.com/api/v3/klines?symbol=${bsym}&interval=5m&limit=60`);
-            const d = await res.json();
-            if (Array.isArray(d) && d.length) {
-                ohlcData = d.map(k => ({
-                    open: parseFloat(k[1]), high: parseFloat(k[2]),
-                    low: parseFloat(k[3]), close: parseFloat(k[4]),
-                    volume: parseFloat(k[5])
-                }));
-                price = ohlcData[ohlcData.length-1].close;
-                source = 'Binance';
-            }
-        } catch(e) {}
-        if (!price && S.alpacaConnected) {
-            try {
-                const asym = encodeURIComponent(sym);
-                const res = await aFetch(`/v1beta3/crypto/us/bars?symbols=${asym}&timeframe=5Min&limit=60`, 'GET', null, ADU);
-                const bars = res?.bars?.[sym];
-                if (Array.isArray(bars) && bars.length) {
-                    ohlcData = bars.map(b => ({ open:b.o, high:b.h, low:b.l, close:b.c, volume:b.v }));
-                    price = ohlcData[ohlcData.length-1].close;
-                    source = 'Alpaca';
+    if (!S.prices[sym]) S.prices[sym] = [];
+    S.prices[sym].push(price);
+    if (S.prices[sym].length > 100) S.prices[sym].shift();
+
+    // Indicators run on the real 5-minute bar closes (60 bars), not on an
+    // array that accumulated one sample per 20-second scan.
+    const closes = ohlcData.length >= 20 ? ohlcData.map(c => c.close) : S.prices[sym];
+    const rsi = calcRSI(closes);
+    const momentum = calcMomentum(closes);
+    const atr = calcATR(closes);
+    const ma20 = calcMA(closes, 20);
+    const ma50 = calcMA(closes, 50);
+    const ma200 = calcMA(closes, 200) || price;
+    const macd = calcMACD(closes);
+    const patterns = detectPatterns(ohlcData);
+    const sr = findSRLines(ohlcData);
+    S.assetPrices[sym] = { price, rsi, momentum, atr, ma20, ma50, ma200, macd, patterns, sr, source, simulated: source === 'SIMULATED' };
+    return S.assetPrices[sym];
+}
+
+function simulatedBars(sym) {
+    const hist = S.prices[sym];
+    const last = hist && hist.length ? hist[hist.length-1] : 100;
+    if (!S.walk[sym]) S.walk[sym] = (Math.random()-0.5)*0.005;
+    if (Math.random() < 0.12) S.walk[sym] = (Math.random()-0.5)*0.01;
+    const price = last * (1 + S.walk[sym] + (Math.random()-0.5)*0.008);
+    const bars = [];
+    let p = price * 0.97;
+    for (let i=0; i<60; i++) {
+        const prev = p;
+        p = p * (1 + (Math.random()-0.48)*0.006);
+        bars.push({ open: prev, high: Math.max(prev,p)*1.002, low: Math.min(prev,p)*0.998, close: p, volume: 1000 + Math.random()*5000 });
+    }
+    bars[bars.length-1].close = price;
+    return bars;
+}
+
+const alpacaBarsToOhlc = bars => bars.map(b => ({ open:b.o, high:b.h, low:b.l, close:b.c, volume:b.v }));
+
+// Two requests total, regardless of pool size.
+async function fetchAllPrices(pool) {
+    const stocks = pool.filter(a => a.type === 'stock');
+    const cryptos = pool.filter(a => a.type === 'crypto');
+    const gotReal = new Set();
+
+    if (S.alpacaConnected) {
+        if (stocks.length) {
+            const syms = stocks.map(a => a.symbol).join(',');
+            const res = await aFetch(`/v2/stocks/bars?symbols=${encodeURIComponent(syms)}&timeframe=5Min&limit=10000&adjustment=raw&feed=iex`, 'GET', null, ADU);
+            if (res && res.bars) {
+                for (const a of stocks) {
+                    const bars = res.bars[a.symbol];
+                    if (Array.isArray(bars) && bars.length && processBars(a, alpacaBarsToOhlc(bars.slice(-60)), 'Alpaca')) gotReal.add(a.symbol);
                 }
-            } catch(e) {}
-        }
-    }
-
-    if (asset.type === 'stock' && S.alpacaConnected) {
-        try {
-            const res = await aFetch(`/v2/stocks/${sym}/bars?timeframe=5Min&limit=60&adjustment=raw&feed=iex`, 'GET', null, ADU);
-            if (Array.isArray(res?.bars) && res.bars.length) {
-                ohlcData = res.bars.map(b => ({ open:b.o, high:b.h, low:b.l, close:b.c, volume:b.v }));
-                price = ohlcData[ohlcData.length-1].close;
-                source = 'Alpaca';
+            } else if (Date.now() - (S._lastBarsErrLog || 0) > 60000) {
+                S._lastBarsErrLog = Date.now();
+                feed(`⚠️ Stock bars fetch failed (${res && res._status}) ${((res && (res.message || res.error)) || '').slice(0,60)}`, 'y');
             }
-        } catch(e) {}
-        if (!price) {
-            try {
-                const res = await aFetch(`/v2/stocks/${sym}/trades/latest?feed=iex`, 'GET', null, ADU);
-                if (res?.trade?.p) { price = parseFloat(res.trade.p); source = 'Alpaca'; }
-            } catch(e) {}
         }
-    }
-
-    // Simulated fallback: display only, never traded against when connected.
-    if (!price) {
-        const hist = S.prices[sym];
-        const last = hist && hist.length ? hist[hist.length-1] : 100;
-        if (!S.walk[sym]) S.walk[sym] = (Math.random()-0.5)*0.005;
-        if (Math.random() < 0.12) S.walk[sym] = (Math.random()-0.5)*0.01;
-        price = last * (1 + S.walk[sym] + (Math.random()-0.5)*0.008);
-        source = 'SIMULATED';
-        if (!ohlcData) {
-            ohlcData = [];
-            const histPrices = S.prices[sym] || [];
-            for (let i=0; i<Math.max(histPrices.length, 20); i++) {
-                const p = histPrices[i] || price * (1 + (i-10)*0.005);
-                const prev = i>0 ? (histPrices[i-1] || p) : p;
-                ohlcData.push({
-                    open: prev, high: p * (1 + Math.random()*0.005),
-                    low: p * (1 - Math.random()*0.005), close: p,
-                    volume: 1000 + Math.random()*5000
-                });
+        if (cryptos.length) {
+            const syms = cryptos.map(a => a.symbol).join(',');
+            const res = await aFetch(`/v1beta3/crypto/us/bars?symbols=${encodeURIComponent(syms)}&timeframe=5Min&limit=10000`, 'GET', null, ADU);
+            if (res && res.bars) {
+                for (const a of cryptos) {
+                    const bars = res.bars[a.symbol];
+                    if (Array.isArray(bars) && bars.length && processBars(a, alpacaBarsToOhlc(bars.slice(-60)), 'Alpaca')) gotReal.add(a.symbol);
+                }
+            } else if (Date.now() - (S._lastCryptoErrLog || 0) > 60000) {
+                S._lastCryptoErrLog = Date.now();
+                feed(`⚠️ Crypto bars fetch failed (${res && res._status})`, 'y');
             }
         }
     }
 
-    if (ohlcData && ohlcData.length) S.ohlc[sym] = ohlcData;
-
-    if (price && price > 0) {
-        if (!S.prices[sym]) S.prices[sym] = [];
-        S.prices[sym].push(price);
-        if (S.prices[sym].length > 100) S.prices[sym].shift();
-
-        // FIX: indicators run on the real 5-minute bar closes (60 bars) instead
-        // of an array that accumulated one sample per 20-second scan.
-        const closes = (ohlcData && ohlcData.length >= 20) ? ohlcData.map(c => c.close) : S.prices[sym];
-        const rsi = calcRSI(closes);
-        const momentum = calcMomentum(closes);
-        const atr = calcATR(closes);
-        const ma20 = calcMA(closes, 20);
-        const ma50 = calcMA(closes, 50);
-        const ma200 = calcMA(closes, 200) || price;
-        const macd = calcMACD(closes);
-        const patterns = detectPatterns(ohlcData);
-        const sr = findSRLines(ohlcData);
-        const simulated = source === 'SIMULATED';
-        S.assetPrices[sym] = { price, rsi, momentum, atr, ma20, ma50, ma200, macd, patterns, sr, source, simulated };
-        return S.assetPrices[sym];
+    // Anything still missing gets a simulated price — display only, never
+    // traded against while connected.
+    for (const a of pool) {
+        if (!gotReal.has(a.symbol)) processBars(a, simulatedBars(a.symbol), S.alpacaConnected ? 'SIMULATED' : 'SIM');
     }
-    return null;
+    return gotReal;
+}
+
+// Single-symbol fetch, used only for positions whose symbol isn't in the pool.
+async function getAssetPrice(asset) {
+    if (S.alpacaConnected) {
+        if (asset.type === 'crypto') {
+            const res = await aFetch(`/v1beta3/crypto/us/bars?symbols=${encodeURIComponent(asset.symbol)}&timeframe=5Min&limit=60`, 'GET', null, ADU);
+            const bars = res?.bars?.[asset.symbol];
+            if (Array.isArray(bars) && bars.length) return processBars(asset, alpacaBarsToOhlc(bars), 'Alpaca');
+        } else {
+            const res = await aFetch(`/v2/stocks/bars?symbols=${encodeURIComponent(asset.symbol)}&timeframe=5Min&limit=60&adjustment=raw&feed=iex`, 'GET', null, ADU);
+            const bars = res?.bars?.[asset.symbol];
+            if (Array.isArray(bars) && bars.length) return processBars(asset, alpacaBarsToOhlc(bars), 'Alpaca');
+        }
+    }
+    return processBars(asset, simulatedBars(asset.symbol), S.alpacaConnected ? 'SIMULATED' : 'SIM');
 }
 
 /* ═══ MARKET HOURS ═══ */
@@ -1083,32 +1126,44 @@ function generateProfitMachineSignal(asset, data) {
 }
 
 /* ═══ NEWS ═══
-   FIX: the old fallback FABRICATED random news items and fed the fake
-   sentiment into trade scoring. Now: real data or NEUTRAL, never invented. */
+   FIX: Yahoo's endpoints are CORS-blocked in browsers, and the old fallback
+   FABRICATED random news items and fed the fake sentiment into trade scoring.
+   Now: real headlines from Alpaca's own news API (works with your keys, no
+   CORS issues), keyword-scored; NEUTRAL when unavailable, never invented. */
+const POS_WORDS = ['surge','soar','rally','jump','gain','beat','record','upgrade','bullish','growth','profit','strong','boost','rise','high','buy','outperform','breakthrough','approve'];
+const NEG_WORDS = ['fall','drop','plunge','crash','miss','downgrade','bearish','loss','weak','cut','fear','risk','sell','lawsuit','probe','recall','layoff','decline','warn','slump'];
+
+function scoreHeadline(text) {
+    const t = text.toLowerCase();
+    let s = 0;
+    for (const w of POS_WORDS) if (t.includes(w)) s++;
+    for (const w of NEG_WORDS) if (t.includes(w)) s--;
+    return s;
+}
+
 async function fetchNews() {
-    let allNews = [], positive = 0, negative = 0;
-    try {
-        const res = await fetch('https://query1.finance.yahoo.com/v1/finance/trending/US');
-        const data = await res.json();
-        if (data?.finance?.result?.[0]?.quotes) {
-            for (const q of data.finance.result[0].quotes.slice(0,10)) {
-                if (!q.symbol) continue;
-                const change = q.regularMarketChangePercent || 0;
-                const sentiment = change > 0.5 ? 'POSITIVE' : change < -0.5 ? 'NEGATIVE' : 'NEUTRAL';
-                const impact = Math.abs(change) > 2 ? 2 : 1;
-                allNews.push({ title: `${q.symbol} ${change>0?'📈':'📉'} ${change>0?'+':''}${change.toFixed(2)}%`, time: new Date().toLocaleTimeString(), sentiment });
-                if (sentiment === 'POSITIVE') positive += impact;
-                if (sentiment === 'NEGATIVE') negative += impact;
+    let allNews = [], net = 0;
+    if (S.alpacaConnected) {
+        const res = await aFetch('/v1beta1/news?limit=15', 'GET', null, ADU);
+        if (Array.isArray(res?.news)) {
+            for (const n of res.news) {
+                const s = scoreHeadline(n.headline || '');
+                net += s;
+                const sentiment = s > 0 ? 'POSITIVE' : s < 0 ? 'NEGATIVE' : 'NEUTRAL';
+                const syms = (n.symbols || []).slice(0,3).join(',');
+                allNews.push({
+                    title: `${syms ? '[' + syms + '] ' : ''}${(n.headline || '').slice(0, 90)}`,
+                    time: n.created_at ? new Date(n.created_at).toLocaleTimeString() : '',
+                    sentiment
+                });
             }
         }
-    } catch(e) {}
+    }
 
     let sentiment = 'NEUTRAL';
     if (allNews.length > 0) {
-        const totalWeight = positive + negative || 1;
-        const netScore = (positive - negative) / totalWeight;
-        if (netScore > 0.2) sentiment = 'BULLISH';
-        else if (netScore < -0.2) sentiment = 'BEARISH';
+        if (net >= 2) sentiment = 'BULLISH';
+        else if (net <= -2) sentiment = 'BEARISH';
     }
     S.newsSentiment = sentiment;
     const ns = document.getElementById('newsSentiment');
@@ -1117,7 +1172,7 @@ async function fetchNews() {
     const newsDiv = document.getElementById('newsFeed');
     newsDiv.innerHTML = allNews.length
         ? allNews.map(n => `<div class="news-item"><span class="time">${n.time}</span> <span class="sentiment-${n.sentiment.toLowerCase()}">${n.title}</span></div>`).join('')
-        : '<div class="news-item m">News source unavailable — sentiment treated as NEUTRAL</div>';
+        : '<div class="news-item m">Connect Alpaca keys for live news — sentiment treated as NEUTRAL</div>';
 }
 
 /* ═══ AI ROUTER ═══ */
@@ -1135,41 +1190,111 @@ async function callLocalAI(asset, data, tech) {
     return { verdict: tech.signal, confidence, summary };
 }
 
-async function callDeepSeek(asset, data, tech) {
-    const key = document.getElementById('apiKey').value.trim();
-    if (!key) return await callLocalAI(asset, data, tech);
+const AI_SYSTEM_PROMPT = 'You are a quantitative trading assistant. Analyze the given asset data and output a decision: BUY, SELL, or WAIT, followed by "Confidence: N" (0-100) and a one-line reason.';
+
+function aiUserPrompt(asset, data) {
+    return `Asset: ${asset.name}, Price: $${data.price}, RSI: ${data.rsi.toFixed(1)}, Momentum: ${data.momentum.toFixed(2)}%, ATR: ${(data.atr/data.price*100).toFixed(2)}%, Patterns: ${data.patterns && data.patterns.length ? data.patterns.join(',') : 'none'}, Support: ${data.sr.support}, Resistance: ${data.sr.resistance}, Trend: ${data.price > data.ma50 && data.price > data.ma200 ? 'Strong uptrend' : 'Weak'}, News sentiment: ${S.newsSentiment}`;
+}
+
+function parseAiReply(reply) {
+    let verdict = 'WAIT';
+    if (/\bBUY\b/.test(reply)) verdict = 'BUY';
+    else if (/\bSELL\b/.test(reply)) verdict = 'SELL';
+    let confidence = 50;
+    const match = reply.match(/Confidence[:]?\s*(\d+)/i);
+    if (match) confidence = Math.min(parseInt(match[1]), 95);
+    return { verdict, confidence, summary: reply.slice(0, 200) };
+}
+
+// DeepSeek and OpenAI share the chat-completions shape.
+async function callOpenAICompatible(url, model, key, asset, data, tech) {
     try {
-        const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
+        const response = await fetch(url, {
             method: 'POST',
             headers: { 'Authorization': `Bearer ${key}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                model: 'deepseek-chat',
+                model: model,
                 messages: [
-                    { role: 'system', content: 'You are a quantitative trading assistant. Analyze the given asset data and output a decision: BUY, SELL, or WAIT, with confidence (0-100) and a one-line reason.' },
-                    { role: 'user', content: `Asset: ${asset.name}, Price: $${data.price}, RSI: ${data.rsi.toFixed(1)}, Momentum: ${data.momentum.toFixed(2)}%, ATR: ${(data.atr/data.price*100).toFixed(2)}%, Patterns: ${data.patterns ? data.patterns.join(',') : 'none'}, Support: ${data.sr.support}, Resistance: ${data.sr.resistance}, Trend: ${data.price > data.ma50 && data.price > data.ma200 ? 'Strong uptrend' : 'Weak'}` }
+                    { role: 'system', content: AI_SYSTEM_PROMPT },
+                    { role: 'user', content: aiUserPrompt(asset, data) }
                 ],
-                max_tokens: 60,
-                temperature: 0.3,
+                max_tokens: 80,
             })
         });
         const respData = await response.json();
         if (response.ok && respData.choices && respData.choices[0]) {
-            const reply = respData.choices[0].message.content;
-            let verdict = 'WAIT';
-            if (reply.includes('BUY')) verdict = 'BUY';
-            else if (reply.includes('SELL')) verdict = 'SELL';
-            let confidence = 50;
-            const match = reply.match(/Confidence[:]?\s*(\d+)/i);
-            if (match) confidence = Math.min(parseInt(match[1]), 95);
-            return { verdict, confidence, summary: reply };
+            return parseAiReply(respData.choices[0].message.content);
         }
     } catch(e) {}
-    return await callLocalAI(asset, data, tech);
+    return null;
+}
+
+// Anthropic Claude API. The extra header opts into direct browser access —
+// use a key you are comfortable exposing in this browser.
+async function callClaude(key, asset, data, tech) {
+    try {
+        const response = await fetch('https://api.anthropic.com/v1/messages', {
+            method: 'POST',
+            headers: {
+                'x-api-key': key,
+                'anthropic-version': '2023-06-01',
+                'anthropic-dangerous-direct-browser-access': 'true',
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                model: 'claude-opus-4-8',
+                max_tokens: 256,
+                system: AI_SYSTEM_PROMPT,
+                messages: [{ role: 'user', content: aiUserPrompt(asset, data) }]
+            })
+        });
+        const respData = await response.json();
+        if (response.ok && respData.stop_reason !== 'refusal' && Array.isArray(respData.content)) {
+            const text = respData.content.filter(b => b.type === 'text').map(b => b.text).join(' ');
+            if (text) return parseAiReply(text);
+        }
+    } catch(e) {}
+    return null;
+}
+
+// Local Python AI backend: POST {asset, data, tech} to your own server,
+// expects {verdict, confidence, summary} back.
+async function callPythonAI(asset, data, tech) {
+    const url = (document.getElementById('pyUrl').value || '').trim();
+    if (!url) return null;
+    try {
+        const response = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                symbol: asset.symbol, name: asset.name, type: asset.type,
+                price: data.price, rsi: data.rsi, momentum: data.momentum,
+                atr: data.atr, ma50: data.ma50, ma200: data.ma200,
+                macd: data.macd, patterns: data.patterns, sr: data.sr,
+                signal: tech.signal, confidence: tech.confidence,
+                newsSentiment: S.newsSentiment,
+            })
+        });
+        const r = await response.json();
+        if (response.ok && r && r.verdict) {
+            return { verdict: r.verdict, confidence: Math.min(parseInt(r.confidence) || 50, 95), summary: r.summary || 'Python AI' };
+        }
+    } catch(e) {}
+    return null;
 }
 
 async function runAI(asset, data, tech) {
     const mode = document.getElementById('aiMode').value;
-    if (mode === 'deepseek') return await callDeepSeek(asset, data, tech);
+    const key = document.getElementById('apiKey').value.trim();
+    let result = null;
+    if (mode === 'deepseek' && key) result = await callOpenAICompatible('https://api.deepseek.com/v1/chat/completions', 'deepseek-chat', key, asset, data, tech);
+    else if (mode === 'openai' && key) result = await callOpenAICompatible('https://api.openai.com/v1/chat/completions', 'gpt-4o-mini', key, asset, data, tech);
+    else if (mode === 'claude' && key) result = await callClaude(key, asset, data, tech);
+    else if (mode === 'python') result = await callPythonAI(asset, data, tech);
+    if (result) {
+        document.getElementById('aiOutput').textContent = `🧠 ${mode.toUpperCase()} on ${asset.symbol}:\n${result.summary}`;
+        return result;
+    }
     return await callLocalAI(asset, data, tech);
 }
 
@@ -1402,17 +1527,21 @@ async function managePositions(pool) {
     const trailEnabled = document.getElementById('enableTrail').checked;
     const trailPct = parseFloat(document.getElementById('trailPct').value) || 1.0;
     const maxHoldMs = (parseInt(document.getElementById('maxHold').value) || 240) * 60000;
+    const skipped = [];
 
     for (let i = S.openPositions.length - 1; i >= 0; i--) {
         const p = S.openPositions[i];
-        let pa = pool.find(a => a.symbol === p.asset);
-        if (!pa) pa = { symbol: p.asset, name: p.name, type: p.assetType };
-        const d = await getAssetPrice(pa);
+        // Prices were already batch-fetched this cycle; only positions whose
+        // symbol isn't in the current pool need an individual fetch.
+        let d = S.assetPrices[p.asset];
+        if (!d) {
+            d = await getAssetPrice({ symbol: p.asset, name: p.name, type: p.assetType });
+        }
         if (!d || !d.price) continue;
 
         // FIX: never make a real exit decision on a simulated price
         if (S.alpacaConnected && !p.simulated && d.simulated) {
-            feed(`⚠️ ${p.asset}: no real price this cycle — exit checks skipped`, 'y');
+            skipped.push(p.asset);
             continue;
         }
         const px = d.price;
@@ -1461,6 +1590,11 @@ async function managePositions(pool) {
             await closePosition(i, px, '⏰ Time Exit');
         }
     }
+
+    if (skipped.length && Date.now() - (S._lastSkipLog || 0) > 60000) {
+        S._lastSkipLog = Date.now();
+        feed(`⚠️ No real price this cycle for ${skipped.length} position(s) (${skipped.join(', ')}) — exit checks skipped`, 'y');
+    }
 }
 
 /* ═══ MAIN CYCLE ═══ */
@@ -1479,7 +1613,9 @@ async function runCycle() {
 
     updateMarketClock();
     updateMarketStatus();
-    if (S.cycleCount % 3 === 1) { await fetchNews(); await refreshAccount(); }
+    setStep(1, 'active');
+    if (S.cycleCount % 3 === 1) { await fetchNews(); }
+    await refreshAccount();
 
     const pool = getAssetPool();
     if (pool.length === 0) {
@@ -1491,20 +1627,44 @@ async function runCycle() {
         return;
     }
 
-    // Fetch prices
-    for (const asset of pool) {
-        await getAssetPrice(asset);
-        await sleep(10);
+    // Fetch ALL prices in two batched requests (stocks + crypto)
+    const gotReal = await fetchAllPrices(pool);
+    setStep(2, 'active');
+    if (S.alpacaConnected && gotReal.size === 0 && Date.now() - (S._lastNoDataLog || 0) > 60000) {
+        S._lastNoDataLog = Date.now();
+        feed('⚠️ No real market data received this cycle — check keys / market data subscription', 'r');
     }
 
     // ALWAYS manage exits first, even when entry limits are hit —
     // the old code returned early on daily limits and left positions unmanaged.
     await managePositions(pool);
+    setStep(3, 'active');
 
     const ranked = rankAssets(pool);
     S.rankedList = ranked;
     renderScannerGrid(ranked);
     renderWatchlist(ranked);
+    setStep(4, 'active');
+
+    // Keep the 7-filter panel and live-signal feed running every cycle, even
+    // when nothing is tradeable — show the best candidate we evaluated.
+    const displayCandidates = ranked.length ? ranked.slice(0, 3)
+        : pool.filter(a => S.assetPrices[a.symbol]).slice(0, 3).map(a => ({ asset: a, data: S.assetPrices[a.symbol], score: 0, rsi: S.assetPrices[a.symbol].rsi }));
+    if (displayCandidates.length) {
+        runFilters(displayCandidates[0].asset, displayCandidates[0].data);
+        const sc = document.getElementById('liveSignals');
+        for (const r of displayCandidates) {
+            const sig = generateProfitMachineSignal(r.asset, r.data);
+            const sb = document.createElement('div');
+            const cls = sig.signal.includes('STRONG') ? 'strong' : sig.signal === 'BUY' ? 'buy' : '';
+            sb.className = `signal-box ${cls}`;
+            const emoji = sig.signal.includes('STRONG') ? '🔥' : sig.signal === 'BUY' ? '📈' : '⏳';
+            sb.innerHTML = `${isCrypto(r.asset) ? '🪙' : '📈'} ${emoji} <strong>${sig.signal}</strong> ${r.asset.name} $${fmtPx(r.data.price)} · RSI ${r.data.rsi.toFixed(0)} · Score ${r.score}% · src:${r.data.source}`;
+            sc.insertBefore(sb, sc.firstChild);
+        }
+        while (sc.children.length > 30) sc.lastChild.remove();
+    }
+    setStep(5, 'active');
 
     if (ranked.length > 0) {
         feed(`📊 Top setups: ${ranked.slice(0,3).map(r => `${r.asset.symbol} ${r.score}%`).join(' · ')}`, 'c');
@@ -1525,6 +1685,7 @@ async function runCycle() {
     }
 
     // ----- OPEN NEW TRADES -----
+    setStep(6, 'active');
     if (S.openPositions.length < maxPos) {
         const assetsToScan = Math.min(15, ranked.length);
         const minConf = parseInt(document.getElementById('minConf').value) || 70;
@@ -1538,19 +1699,10 @@ async function runCycle() {
 
             const signal = generateProfitMachineSignal(asset, data);
             const filterResult = runFilters(asset, data);
-
-            const sb = document.createElement('div');
-            const cls = signal.signal.includes('STRONG') ? 'strong' : signal.signal === 'BUY' ? 'buy' : '';
-            sb.className = `signal-box ${cls}`;
-            const emoji = signal.signal.includes('STRONG') ? '🔥' : signal.signal === 'BUY' ? '📈' : '⏳';
-            sb.innerHTML = `${isCryptoAsset ? '🪙' : '📈'} ${emoji} <strong>${signal.signal}</strong> ${asset.name} $${fmtPx(data.price)} · RSI ${data.rsi.toFixed(0)} · Score ${r.score}% · ${filterResult.passCount}/7 · src:${data.source}`;
-            const sc = document.getElementById('liveSignals');
-            sc.insertBefore(sb, sc.firstChild);
-            while (sc.children.length > 30) sc.lastChild.remove();
-
             document.getElementById('aiDetail').textContent = `📊 ${asset.name} · ${signal.signal} ${signal.confidence}% · Filters: ${filterResult.passCount}/7`;
 
             if (signal.confidence >= minConf && signal.signal !== 'WAIT' && filterResult.passed) {
+                setStep(7, 'active');
                 const aiResult = await runAI(asset, data, signal);
                 if (aiResult.verdict !== 'WAIT' && aiResult.confidence >= minConf) {
                     const result = await executeTrade(asset, data.price, 'buy', aiResult.verdict, aiResult.confidence, aiResult.summary, data);
@@ -1560,6 +1712,7 @@ async function runCycle() {
         }
     }
 
+    allStepsDone();
     const maxPosNow = parseInt(document.getElementById('maxPositions').value) || 1;
     document.getElementById('aiStatus').textContent = `🟢 ${S.openPositions.length}/${maxPosNow}`;
     document.getElementById('aiStatus').style.color = S.openPositions.length > 0 ? 'var(--green)' : 'var(--gold)';
@@ -1577,10 +1730,7 @@ async function scanAllAssets() {
         feed('⚠️ No assets to scan – check Trade Mode', 'y');
         return;
     }
-    for (const asset of pool) {
-        await getAssetPrice(asset);
-        await sleep(8);
-    }
+    await fetchAllPrices(pool);
     const ranked = rankAssets(pool);
     S.rankedList = ranked;
     renderScannerGrid(ranked);
@@ -1738,9 +1888,9 @@ function render() {
     document.getElementById('openPositions').textContent = S.openPositions.length + ' / ' + maxPos;
     document.getElementById('openPositions').style.color = S.openPositions.length >= maxPos ? 'var(--red)' : 'var(--orange)';
 
-    document.getElementById('weeklyProgress').textContent = '$' + S.weeklyPnL.toFixed(2) + ' / $2,000';
+    document.getElementById('weeklyProgress').textContent = '$' + S.weeklyPnL.toFixed(2) + ' / $2,500';
     document.getElementById('weeklyProgress').style.color = S.weeklyPnL >= 0 ? 'var(--green)' : 'var(--red)';
-    document.getElementById('weeklyTarget').textContent = '$' + S.weeklyPnL.toFixed(2) + ' / $2,000';
+    document.getElementById('weeklyTarget').textContent = '$' + S.weeklyPnL.toFixed(2) + ' / $2,500';
     document.getElementById('weeklyTarget').style.color = S.weeklyPnL >= 0 ? 'var(--green)' : 'var(--red)';
 
     if (!S.alpacaConnected) {
@@ -1752,6 +1902,9 @@ function render() {
         const pnlEl = document.getElementById('pnl');
         pnlEl.textContent = (S.tot.p >= 0 ? '+$' : '-$') + Math.abs(S.tot.p).toFixed(2) + ' (sim)';
         pnlEl.style.color = S.tot.p >= 0 ? 'var(--green)' : 'var(--red)';
+        const dp = document.getElementById('dailyProgress');
+        dp.textContent = (S.day.p >= 0 ? '+$' : '-$') + Math.abs(S.day.p).toFixed(2) + ' / $500 (sim)';
+        dp.style.color = S.day.p >= 0 ? 'var(--gold)' : 'var(--red)';
     }
 
     document.getElementById('dt').textContent = S.day.t;
@@ -1821,12 +1974,17 @@ async function testApiKey() {
     const mode = document.getElementById('aiMode').value;
     st.textContent = '⏳ Testing...'; st.className = 'key-status testing';
     try {
-        let url;
-        if (mode === 'deepseek') url = 'https://api.deepseek.com/v1/models';
-        else if (mode === 'openai') url = 'https://api.openai.com/v1/models';
-        else { st.textContent = '⚠️ Select DeepSeek or OpenAI to test'; st.className = 'key-status invalid'; return; }
+        let url, headers;
+        if (mode === 'deepseek') { url = 'https://api.deepseek.com/v1/models'; headers = { 'Authorization': `Bearer ${key}` }; }
+        else if (mode === 'openai') { url = 'https://api.openai.com/v1/models'; headers = { 'Authorization': `Bearer ${key}` }; }
+        else if (mode === 'claude') {
+            url = 'https://api.anthropic.com/v1/models';
+            headers = { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' };
+        }
+        else { st.textContent = '⚠️ Select DeepSeek, OpenAI, or Claude to test'; st.className = 'key-status invalid'; return; }
 
-        const resp = await fetch(url, { headers: { 'Authorization': `Bearer ${key}` } });
+        const resp = await fetch(url, { headers });
+        if (resp.ok) localStorage.setItem('mq_aiKey_' + mode, key);
         if (resp.ok) { st.textContent = `✅ ${mode} key works!`; st.className = 'key-status valid'; }
         else if (resp.status === 401) { st.textContent = '❌ 401: Invalid API key.'; st.className = 'key-status invalid'; }
         else if (resp.status === 402) { st.textContent = '⚠️ 402: Payment Required.'; st.className = 'key-status no-credits'; }
@@ -1859,15 +2017,34 @@ document.getElementById('saveAlpacaBtn').addEventListener('click', async () => {
     render();
 });
 
-document.getElementById('aiMode').addEventListener('change', function() {
+const AI_ENGINE_LABELS = {
+    deepseek: ['DeepSeek Key', 'sk-...'],
+    openai: ['OpenAI Key', 'sk-proj-...'],
+    claude: ['Claude Key', 'sk-ant-...'],
+};
+
+function updateAiModeUI() {
+    const mode = document.getElementById('aiMode').value;
     const row = document.getElementById('apiKeyRow');
+    const pyRow = document.getElementById('pyUrlRow');
     const status = document.getElementById('apiKeyStatus');
-    if (this.value === 'local') { row.style.display = 'none'; status.style.display = 'none'; }
-    else {
-        row.style.display = 'flex';
+    const needsKey = mode === 'deepseek' || mode === 'openai' || mode === 'claude';
+    row.style.display = needsKey ? 'flex' : 'none';
+    pyRow.style.display = mode === 'python' ? 'flex' : 'none';
+    if (!needsKey) status.style.display = 'none';
+    if (needsKey) {
         const label = document.querySelector('#apiKeyRow label');
-        if (label) label.textContent = this.value === 'deepseek' ? 'DeepSeek Key' : 'OpenAI Key';
+        const input = document.getElementById('apiKey');
+        if (label) label.textContent = AI_ENGINE_LABELS[mode][0];
+        input.placeholder = AI_ENGINE_LABELS[mode][1];
+        input.value = localStorage.getItem('mq_aiKey_' + mode) || '';
     }
+    localStorage.setItem('mq_aiMode', mode);
+}
+
+document.getElementById('aiMode').addEventListener('change', updateAiModeUI);
+document.getElementById('pyUrl').addEventListener('change', function() {
+    localStorage.setItem('mq_pyUrl', this.value.trim());
 });
 
 /* ═══ INIT ═══
@@ -1875,6 +2052,10 @@ document.getElementById('aiMode').addEventListener('change', function() {
 (async () => {
     loadState();
     if (!S.weekKey) S.weekKey = currentWeekKey();
+    const savedMode = localStorage.getItem('mq_aiMode');
+    if (savedMode) document.getElementById('aiMode').value = savedMode;
+    document.getElementById('pyUrl').value = localStorage.getItem('mq_pyUrl') || '';
+    updateAiModeUI();
     feed('💰 PROFIT MACHINE loaded — press START when ready', 'c');
     const { key } = getAlpacaKeys();
     if (key) {
